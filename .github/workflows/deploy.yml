@@ -1,0 +1,61 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time. A newer push waits, so a release is never cut off halfway.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Vite builds these into the public site. They're kept here so the public repo doesn't list them.
+      VITE_USDA_API_KEY: ${{ secrets.VITE_USDA_API_KEY }}
+      VITE_APPCHECK_SITE_KEY: ${{ secrets.VITE_APPCHECK_SITE_KEY }}
+    steps:
+      - name: Check that the secrets are set
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          for name in FIREBASE_SERVICE_ACCOUNT VITE_USDA_API_KEY VITE_APPCHECK_SITE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Add the $name secret under Settings > Secrets and variables > Actions. See README.md."
+              missing=1
+            fi
+          done
+          exit "${missing:-0}"
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      # The Firestore emulator runs on Java.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - run: npm ci
+      - run: npm install --global firebase-tools@15.24.0
+
+      # This deploys security rules, so test those as well as the app.
+      - run: npm test
+      - run: npm run test:rules
+
+      - name: Deploy
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-service-account.json
+        run: |
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          npm run deploy

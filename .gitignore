@@ -1,0 +1,7 @@
+node_modules
+dist
+*.local
+.env.production
+.firebase
+*-debug.log
+.DS_Store

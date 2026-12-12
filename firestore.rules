@@ -1,0 +1,48 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function amount(value, max) {
+      return value is number && value >= 0 && value <= max;
+    }
+    function optionalAmount(value) {
+      return value == null || amount(value, 10000);
+    }
+
+    match /users/{uid} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['calorieLimit', 'updatedAt'])
+        && request.resource.data.calorieLimit is int
+        && request.resource.data.calorieLimit >= 500
+        && request.resource.data.calorieLimit <= 10000;
+
+      match /entries/{entryId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validEntry(request.resource.data);
+      }
+    }
+
+    function validEntry(d) {
+      return d.keys().hasOnly(['name', 'brand', 'servingLabel', 'servings', 'calories',
+                               'protein', 'carbs', 'fat', 'saturatedFat', 'sugar', 'fiber', 'sodium',
+                               'source', 'day', 'createdAt'])
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 120
+        && d.brand is string && d.brand.size() <= 120
+        && d.servingLabel is string && d.servingLabel.size() <= 80
+        && amount(d.servings, 1000) && d.servings > 0
+        && amount(d.calories, 10000)
+        && optionalAmount(d.protein) && optionalAmount(d.carbs) && optionalAmount(d.fat)
+        // Added later, so an older copy of the app may leave these out.
+        && optionalAmount(d.get('saturatedFat', null)) && optionalAmount(d.get('sugar', null))
+        && optionalAmount(d.get('fiber', null))
+        && (d.get('sodium', null) == null || amount(d.sodium, 1000000))
+        && d.source in ['usda', 'openfoodfacts', 'web', 'manual']
+        && d.day is string && d.day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.createdAt is int;
+    }
+  }
+}
