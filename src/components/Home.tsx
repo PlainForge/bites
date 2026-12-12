@@ -107,7 +107,8 @@ function Day({ user, limit }: { user: User; limit: number }) {
     closeSheet()
     // A fresh search box closes the results and brings the food list back.
     setSearchKey((k) => k + 1)
-    window.scrollTo({ top: 0 })
+    // Not smooth: Safari stops a smooth scroll partway when the closing popup unlocks the page.
+    window.scrollTo({ top: 0, behavior: 'instant' })
   }
   const remove = (entry: Entry) => {
     void save(removeEntry(user.uid, entry.id))

@@ -59,8 +59,10 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
     if (used) moveToTop()
   }, [used, open])
 
+  const smallScreen = () => matchMedia('(max-width: 899px)').matches
+
   function moveToTop() {
-    if (matchMedia('(max-width: 899px)').matches) void finder.current?.scrollIntoView()
+    if (smallScreen()) void finder.current?.scrollIntoView()
   }
 
   function onFocus() {
@@ -70,6 +72,13 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
     setTimeout(() => {
       if (document.activeElement === input.current) moveToTop()
     }, 400)
+  }
+
+  /** Leaving an empty search goes back to the doughnut. With text, the results stay in view. */
+  function onBlur() {
+    // Switching apps also fires blur, but the box is still selected on return.
+    if (text.trim() || document.activeElement === input.current) return
+    if (smallScreen()) window.scrollTo({ top: 0 })
   }
 
   async function lookUp(query: string, signal: AbortSignal) {
@@ -162,6 +171,7 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
           placeholder="What did you eat?"
           value={text}
           onFocus={onFocus}
+          onBlur={onBlur}
           onChange={(e) => change(e.target.value)}
         />
         {text && (
