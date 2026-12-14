@@ -2,7 +2,7 @@ import { m } from 'motion/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { matchShare, searchFoods } from '../lib/foodSearch'
 import type { Food } from '../lib/types'
-import { errorStatus, lookUpOnWeb, type WebLookup } from '../lib/webLookup'
+import { errorStatus, lookUpOnWeb, prepareLookup, type WebLookup } from '../lib/webLookup'
 import { CloseIcon, GlobeIcon, SearchIcon } from './Icons'
 
 interface Props {
@@ -14,12 +14,17 @@ interface Props {
 
 type Results = { status: 'failed' } | { status: 'done'; foods: Food[] }
 /** "soon" is the pause between showing database results and starting a web lookup. */
-type Web = { status: 'idle' | 'soon' | 'loading' } | { status: 'failed'; reason: string } | ({ status: 'done' } & WebLookup)
+type Web =
+  | { status: 'idle' | 'soon' }
+  /** "early" holds quick estimates to show while the web is still being searched. */
+  | { status: 'loading'; early: Food[] }
+  | { status: 'failed'; reason: string }
+  | ({ status: 'done' } & WebLookup)
 
 /** How long typing has to pause before searching, in milliseconds. */
 const SEARCH_PAUSE = 600
-/** Web lookups are slow and limited, so wait for a longer pause that suggests the name is finished. */
-const WEB_PAUSE = 1500
+/** Web lookups cost money, so wait for a longer pause that suggests the name is finished. */
+const WEB_PAUSE = 800
 
 export function FoodSearch({ onPick, onManual, children }: Props) {
   const [text, setText] = useState('')
@@ -83,9 +88,11 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
 
   async function lookUp(query: string, signal: AbortSignal) {
     clearTimeout(webTimer.current)
-    setWeb({ status: 'loading' })
+    setWeb({ status: 'loading', early: [] })
     try {
-      const found = await lookUpOnWeb(query)
+      const found = await lookUpOnWeb(query, (early) => {
+        if (!signal.aborted) setWeb({ status: 'loading', early })
+      })
       if (!signal.aborted) setWeb({ status: 'done', ...found })
     } catch (error) {
       if (signal.aborted) return
@@ -104,6 +111,7 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
     setSearched(query)
     setBusy(true)
     setWeb({ status: 'idle' })
+    prepareLookup()
 
     let foods: Food[] = []
     try {
@@ -141,8 +149,9 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
   }
 
   const foods = results?.status === 'done' ? results.foods : []
-  const webFoods = web.status === 'done' ? web.foods : []
-  const lookingUp = web.status === 'soon' || web.status === 'loading'
+  const webFoods = web.status === 'done' ? web.foods : web.status === 'loading' ? web.early : []
+  const onlyGuesses = web.status === 'loading' || (web.status === 'done' && !web.searched)
+  const lookingUp = !webFoods.length && (web.status === 'soon' || web.status === 'loading')
   const waiting = !foods.length && (busy || lookingUp)
   const partial = foods.length > 0 && !foods.some((food) => matchShare(searched, food) === 1)
   const nothing = !busy && results?.status === 'done' && !foods.length && !webFoods.length
@@ -193,12 +202,18 @@ export function FoodSearch({ onPick, onManual, children }: Props) {
         children
       ) : (
         <div className="results" aria-live="polite" aria-busy={busy}>
-          {web.status === 'done' && webFoods.length > 0 && (
+          {webFoods.length > 0 && (
             <section aria-label="Estimates">
-              <h2>{web.searched ? 'Estimates from the web' : 'AI estimates'}</h2>
-              {!web.searched && <p className="hint estimate-hint">Gemini’s best guess, not checked against a menu.</p>}
+              <h2>{onlyGuesses ? 'AI estimates' : 'Estimates from the web'}</h2>
+              {onlyGuesses && (
+                <p className="hint estimate-hint">
+                  {web.status === 'loading'
+                    ? 'Gemini’s quick guesses. Still looking for better numbers…'
+                    : 'Gemini’s best guess, not checked against a menu.'}
+                </p>
+              )}
               <FoodList foods={webFoods} onPick={onPick} />
-              <WebCredits {...web} />
+              {web.status === 'done' && <WebCredits {...web} />}
             </section>
           )}
           {waiting && <div className="skeletons" />}

@@ -68,8 +68,17 @@ export function parseFoods(text: string): Food[] {
   })
 }
 
+/** Reads the finished items of a reply that is still arriving. */
+function parseSoFar(text: string): Food[] {
+  try {
+    return parseFoods(`${text.slice(0, text.lastIndexOf('}') + 1)}]`)
+  } catch {
+    return []
+  }
+}
+
 async function connect() {
-  const [{ getAI, getGenerativeModel, GoogleAIBackend }, appCheck] = await Promise.all([
+  const [{ getAI, getGenerativeModel, GoogleAIBackend, ThinkingLevel }, appCheck] = await Promise.all([
     import('firebase/ai'),
     import('firebase/app-check'),
   ])
@@ -77,61 +86,114 @@ async function connect() {
   if (siteKey) {
     // On localhost this prints a debug token to register in the Firebase console.
     if (import.meta.env.DEV) Object.assign(self, { FIREBASE_APPCHECK_DEBUG_TOKEN: true })
-    appCheck.initializeAppCheck(aiApp, {
+    const check = appCheck.initializeAppCheck(aiApp, {
       provider: new appCheck.ReCaptchaEnterpriseProvider(siteKey),
       isTokenAutoRefreshEnabled: true,
     })
+    // Fetch the token now so the first lookup doesn't wait for it. A failure shows up there instead.
+    appCheck.getToken(check).catch(() => {})
   } else {
     console.warn('VITE_APPCHECK_SITE_KEY is not set, so Firebase will refuse web lookups. See README.md.')
   }
   const ai = getAI(aiApp, { backend: new GoogleAIBackend() })
   const model = import.meta.env.VITE_GEMINI_MODEL || 'gemini-3.8-flash'
+  // Gemini 3 models think at a medium level unless told otherwise, which is slow and more than this needs.
+  const thinkingConfig = { thinkingLevel: ThinkingLevel.LOW }
   return {
-    withSearch: getGenerativeModel(ai, { model, tools: [{ googleSearch: {} }] }, { timeout: 45_000 }),
+    withSearch: getGenerativeModel(
+      ai,
+      { model, tools: [{ googleSearch: {} }], generationConfig: { thinkingConfig } },
+      { timeout: 45_000 },
+    ),
     fromMemory: getGenerativeModel(
       ai,
-      { model, generationConfig: { responseMimeType: 'application/json' } },
+      { model, generationConfig: { thinkingConfig, responseMimeType: 'application/json' } },
       { timeout: 30_000 },
     ),
   }
 }
 
 let connection: ReturnType<typeof connect> | undefined
+const getConnection = () =>
+  (connection ??= connect().catch((error) => {
+    connection = undefined
+    throw error
+  }))
+
+/** Loads what a lookup needs ahead of time, while the food databases are still being searched. */
+export const prepareLookup = () => void getConnection().catch(() => {})
+
 /** Google Search needs a billing account. Once it's refused, stop asking until the page reloads. */
 let searchRefused = false
 
-const lookups = new Map<string, Promise<WebLookup>>()
+type OnEarly = (foods: Food[]) => void
+interface Lookup {
+  result: Promise<WebLookup>
+  early: Food[]
+  listeners: Set<OnEarly>
+}
+const lookups = new Map<string, Lookup>()
 
-/** Asks Gemini about dishes no food database lists, with Google Search if the project has it. */
-export function lookUpOnWeb(query: string): Promise<WebLookup> {
+/**
+ * Asks Gemini about dishes no food database lists, with Google Search if the project has it.
+ * Searching is slow, so onEarly gets Gemini's own estimates as they arrive in the meantime.
+ */
+export function lookUpOnWeb(query: string, onEarly: OnEarly): Promise<WebLookup> {
   const key = query.toLowerCase()
   let lookup = lookups.get(key)
   if (!lookup) {
-    lookup = ask(query)
+    const listeners = new Set<OnEarly>()
+    const started: Lookup = {
+      listeners,
+      early: [],
+      result: ask(query, (foods) => {
+        started.early = foods
+        for (const listener of listeners) listener(foods)
+      }),
+    }
+    lookup = started
     lookups.set(key, lookup)
     // Forget failures so the next try can succeed.
-    lookup.catch(() => lookups.delete(key))
+    lookup.result.catch(() => lookups.delete(key))
   }
-  return lookup
+  lookup.listeners.add(onEarly)
+  if (lookup.early.length) onEarly(lookup.early)
+  return lookup.result
 }
 
 /** The HTTP status behind a Firebase AI error, if there was one. */
 export const errorStatus = (error: unknown) =>
   (error as { customErrorData?: { status?: number } } | null)?.customErrorData?.status
 
-async function ask(query: string): Promise<WebLookup> {
-  connection ??= connect().catch((error) => {
-    connection = undefined
-    throw error
-  })
-  const { withSearch, fromMemory } = await connection
+async function ask(query: string, onEarly: OnEarly): Promise<WebLookup> {
+  const { withSearch, fromMemory } = await getConnection()
+
+  let finished = false
+  const estimate = async (): Promise<WebLookup> => {
+    const { stream, response } = await fromMemory.generateContentStream(prompt(query, false))
+    let text = ''
+    let shown = 0
+    for await (const chunk of stream) {
+      text += chunk.text()
+      const foods = parseSoFar(text)
+      if (finished || foods.length <= shown) continue
+      shown = foods.length
+      onEarly(foods)
+    }
+    return { foods: parseFoods((await response).text()), searched: false, sources: [], suggestionsHtml: '' }
+  }
+  const estimates = estimate()
+  // Only matters if the search fails too, and then it's awaited below.
+  estimates.catch(() => {})
 
   if (!searchRefused) {
     try {
       const { response } = await withSearch.generateContent(prompt(query, true))
       const grounding = response.candidates?.[0]?.groundingMetadata
+      const foods = parseFoods(response.text())
+      finished = true
       return {
-        foods: parseFoods(response.text()),
+        foods,
         searched: true,
         sources: (grounding?.groundingChunks ?? []).flatMap(({ web }) =>
           web?.uri?.startsWith('https://') ? [{ title: web.title || 'Source', uri: web.uri }] : [],
@@ -142,11 +204,10 @@ async function ask(query: string): Promise<WebLookup> {
       const status = errorStatus(error)
       // 401 is App Check turning this browser away, so asking again without search won't help.
       if (status === 401) throw error
-      console.warn('Lookup with Google Search failed, so asking Gemini alone.', error)
+      console.warn('Lookup with Google Search failed, so using Gemini’s own estimates.', error)
       searchRefused = status !== undefined && status < 500
     }
   }
 
-  const { response } = await fromMemory.generateContent(prompt(query, false))
-  return { foods: parseFoods(response.text()), searched: false, sources: [], suggestionsHtml: '' }
+  return estimates
 }

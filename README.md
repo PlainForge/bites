@@ -59,7 +59,7 @@ The two `VITE_` values can be read from the published site, so they aren't reall
 | [Open Food Facts](https://world.openfoodfacts.org/) | Packaged foods and some chain restaurants |
 | Gemini with Google Search | Local restaurant dishes. Runs by itself when the databases have no full match. These are estimates. |
 
-Searches run when typing pauses, or straight away on Enter. Open Food Facts blocks anyone making more than 10 searches a minute, so the app stops at 9 and shows USDA results alone until the minute is up. The web lookup waits for a longer pause, because each one uses Gemini quota.
+Searches run when typing pauses, or straight away on Enter. Open Food Facts blocks anyone making more than 10 searches a minute, so the app stops at 9 and shows USDA results alone until the minute is up. The web lookup waits for a longer pause, because each one uses Gemini quota. It sends two requests at once: one answered from memory, which fills the wait with quick estimates, and one with Google Search, which replaces them when it finishes.
 
 ## Data
 

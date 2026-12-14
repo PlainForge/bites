@@ -33,8 +33,12 @@ export function Sheet({ title, onClose, children }: Props) {
     const viewport = window.visualViewport
     if (!viewport) return
     const lift = () => {
-      const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
-      ref.current?.style.setProperty('--keyboard', `${covered}px`)
+      const dialog = ref.current
+      if (!dialog) return
+      // The search box's keyboard can still be closing when this opens. Only make room for our own.
+      const typing = document.activeElement?.tagName === 'INPUT' && dialog.contains(document.activeElement)
+      const covered = typing ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0
+      dialog.style.setProperty('--keyboard', `${covered}px`)
     }
     lift()
     viewport.addEventListener('resize', lift)

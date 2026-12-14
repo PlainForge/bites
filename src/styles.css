@@ -1037,6 +1037,9 @@ input::placeholder {
   background: none;
   color: inherit;
   overflow: hidden;
+  /* "hidden" can still be scrolled by focus, which lands on the title while it's below the screen
+     and threw the whole popup upwards. "clip" can't. */
+  overflow: clip;
 }
 
 .sheet::backdrop {
